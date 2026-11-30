@@ -8,80 +8,174 @@
   <title>Connect your accounts · Insight Media</title>
   <style>
     body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0e0f12;color:#f4f4f5;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}
-    .card{max-width:420px;padding:32px}
+    .card{max-width:440px;width:100%;padding:32px 20px;box-sizing:border-box}
     h1{font-size:20px;margin:0 0 8px}
     p{color:#a1a1aa;line-height:1.5}
     .btn{margin-top:20px;background:#23C49C;color:#06291f;border:0;border-radius:10px;padding:14px 22px;font-size:16px;font-weight:600;cursor:pointer}
     .btn[disabled]{opacity:.5;cursor:default}
     .muted{font-size:12px;color:#71717a;margin-top:24px}
+    .list{margin-top:20px;text-align:left}
+    .row{border:1px solid #27272a;border-radius:12px;padding:14px 16px;margin-top:10px}
+    .row-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .name{font-weight:600;font-size:16px}
+    .state{font-size:13px;color:#a1a1aa;margin-top:2px}
+    .state.ok{color:#23C49C}
+    .row .btn{margin-top:0;padding:10px 16px;font-size:15px;flex-shrink:0}
+    .help{font-size:13px;color:#a1a1aa;line-height:1.45;margin:10px 0 0}
+    .help b{color:#e4e4e7;font-weight:600}
+    .note{font-size:14px;color:#e4e4e7;background:#18181b;border-radius:10px;padding:10px 12px;margin-top:16px;text-align:left;line-height:1.45}
+    .note.warn{background:#2a2112;color:#fde68a}
+    [hidden]{display:none !important}
   </style>
 </head>
 <body>
   <div class="card" id="card">
     <h1>Connect your social accounts</h1>
-    <p>Insight Media uses this secure connection to read your audience demographics for your media kit. It takes about 60 seconds, and we never see your password.</p>
+    <p>Insight Media uses this secure connection to read your audience demographics for your media kit. Each account takes about a minute, and we never see your password.</p>
+    <div class="note warn" id="inapp" hidden>You're inside another app's browser. Logins often fail here. Tap <b>⋯</b> or <b>Share</b> and choose <b>Open in Safari</b> (or Chrome), then connect from there.</div>
+    <div class="note" id="status" hidden></div>
+    <div class="list" id="list" hidden></div>
     <button class="btn" id="go" disabled>Loading…</button>
     <p class="muted">Powered by Phyllo · Insight Media</p>
   </div>
 
   <script src="https://cdn.getphyllo.com/connect/v2/phyllo-connect.js"></script>
   <script>
-    // The token-minting endpoint (server-side; creds never reach this page).
+    // The token-minting endpoint (server-side; creds never reach this page). It also receives widget
+    // events (POST) so a failed attempt is visible to Insight, not just to this browser's console.
     var TOKEN_ENDPOINT = "https://sharjbykcpvcghoxxrhc.supabase.co/functions/v1/phyllo-connect";
+
+    var PLATFORMS = [
+      { key: "instagram", name: "Instagram" },
+      { key: "tiktok", name: "TikTok",
+        help: "On iPhone, TikTok may open its app to log you in. Approve it there, then tap <b>◀ Safari</b> in the top-left corner to come back to this page. Don't tap “Return to tiktok.com”. If TikTok says <b>“Maximum number of attempts reached”</b>, stop and try again in a few hours. More tries now won't get through." },
+      { key: "youtube", name: "YouTube", help: "Sign in with the Google account that owns your channel." }
+    ];
+
+    var link = {}, cfg = null, connected = {}, current = null;
 
     function setCard(title, msg){ document.getElementById("card").innerHTML =
       "<h1>"+title+"</h1><p>"+msg+"</p><p class='muted'>Powered by Phyllo · Insight Media</p>"; }
 
-    function slugFromUrl(){
-      var p = new URLSearchParams(location.search);
-      return (p.get("slug")||"").trim();
+    function note(msg){ var n = document.getElementById("status"); n.textContent = msg; n.hidden = !msg; }
+
+    function nameOf(key){ for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].key === key) return PLATFORMS[i].name; return "your account"; }
+
+    function keyForWorkPlatform(id){
+      var ids = (cfg && cfg.workPlatformIds) || {};
+      for (var k in ids) if (ids[k] === id) return k;
+      return null;
     }
 
-    function platformFromUrl(){
-      var p = new URLSearchParams(location.search);
-      return (p.get("platform")||"").trim().toLowerCase();
+    // Fire-and-forget report to Insight. text/plain keeps it a "simple" request (no CORS preflight).
+    function report(event, extra){
+      try {
+        var body = { slug: link.slug, exp: link.exp, sig: link.sig, event: event };
+        for (var k in (extra || {})) body[k] = extra[k];
+        fetch(TOKEN_ENDPOINT, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body), keepalive: true }).catch(function(){});
+      } catch (e) { /* never block the creator on logging */ }
     }
 
-    function launch(cfg){
-      if(!window.PhylloConnect){ setCard("Couldn't load", "Please refresh the page or contact your manager."); return; }
+    function isInAppBrowser(){
+      return /Instagram|FBAN|FBAV|TikTok|musical_ly|BytedanceWebview|Snapchat|; wv\)/i.test(navigator.userAgent || "");
+    }
+
+    function renderList(){
+      var list = document.getElementById("list");
+      list.innerHTML = "";
+      var known = Array.isArray(cfg.connected_platforms);
+      PLATFORMS.forEach(function(p){
+        var row = document.createElement("div"); row.className = "row";
+        var top = document.createElement("div"); top.className = "row-top";
+        var left = document.createElement("div");
+        var nm = document.createElement("div"); nm.className = "name"; nm.textContent = p.name;
+        var st = document.createElement("div"); st.className = "state" + (connected[p.key] ? " ok" : "");
+        st.textContent = connected[p.key] ? "✓ Connected" : (known ? "Not connected yet" : "");
+        left.appendChild(nm); if (st.textContent) left.appendChild(st);
+        top.appendChild(left);
+        if (!connected[p.key]) {
+          var b = document.createElement("button"); b.className = "btn"; b.textContent = "Connect";
+          b.onclick = function(){ launch(p.key); };
+          top.appendChild(b);
+        }
+        row.appendChild(top);
+        if (p.help && !connected[p.key]) { var h = document.createElement("p"); h.className = "help"; h.innerHTML = p.help; row.appendChild(h); }
+        list.appendChild(row);
+      });
+      list.hidden = false;
+    }
+
+    function launch(platformKey){
+      if(!window.PhylloConnect){ report("launchError", { reason: "sdk_not_loaded", platform: platformKey || "" }); setCard("Couldn't load", "Please refresh the page or contact your manager."); return; }
+      current = platformKey || null;
+      note("");
       var init = {
         clientDisplayName: cfg.clientDisplayName || "Insight Media",
         environment: cfg.environment,
         userId: cfg.userId,
         token: cfg.token
       };
-      // Lock the widget to a single platform when the link says so (stops out-of-scope
-      // connections like YouTube / Instagram Lite, which has no audience demographics).
-      if(cfg.workPlatformId){ init.workPlatformId = cfg.workPlatformId; }
-      var c = window.PhylloConnect.initialize(init);
-      c.on("accountConnected", function(a,w,u){ setCard("You're all set 🎉", "Your account is connected. You can close this page."); });
-      c.on("accountDisconnected", function(a,w,u){ console.log("disconnected", a); });
-      c.on("tokenExpired", function(u){ setCard("Link expired", "Please ask your manager for a fresh connection link."); });
-      c.on("exit", function(r,u){ console.log("exit", r); });
-      c.on("connectionFailure", function(r,w,u){ console.log("connectionFailure", r); });
+      // Lock the widget to the platform the creator tapped (no picker, no out-of-scope platforms).
+      var wp = platformKey && cfg.workPlatformIds ? cfg.workPlatformIds[platformKey] : cfg.workPlatformId;
+      if (wp) init.workPlatformId = wp;
+      var c;
+      try { c = window.PhylloConnect.initialize(init); }
+      catch (e) { report("launchError", { reason: String(e && e.message || e).slice(0, 200), platform: current || "" }); note("Something went wrong opening the connection. Please refresh and try again."); return; }
+      c.on("accountConnected", function(accountId, workPlatformId){
+        var k = keyForWorkPlatform(workPlatformId) || current;
+        report("accountConnected", { work_platform_id: workPlatformId, platform: k || "" });
+        if (k) connected[k] = true;
+        if (cfg.workPlatformIds) { renderList(); note(nameOf(k) + " is connected. Connect another account below, or close this page."); }
+        else setCard("You're all set 🎉", "Your account is connected. You can close this page.");
+      });
+      c.on("accountDisconnected", function(accountId, workPlatformId){ report("accountDisconnected", { work_platform_id: workPlatformId }); });
+      c.on("tokenExpired", function(){ report("tokenExpired", { platform: current || "" }); setCard("Link expired", "Please ask your manager for a fresh connection link."); });
+      c.on("exit", function(reason){
+        report("exit", { reason: String(reason || ""), platform: current || "" });
+      });
+      c.on("connectionFailure", function(reason, workPlatformId){
+        report("connectionFailure", { reason: String(reason || ""), work_platform_id: workPlatformId, platform: current || "" });
+        var k = keyForWorkPlatform(workPlatformId) || current;
+        note(k === "tiktok"
+          ? "TikTok didn't finish connecting. If it said “Maximum number of attempts”, wait a few hours before trying again. Otherwise tap Connect once more and come back with ◀ Safari."
+          : "That didn't connect. Tap Connect to try once more, or let your manager know.");
+      });
       c.open();
     }
 
     function start(){
-      var slug = slugFromUrl();
-      if(!slug){ setCard("Invalid link", "This connection link is missing its code. Please ask your manager for a new one."); return; }
-      var platform = platformFromUrl();
-      // Links are signed per creator and expire (the token endpoint refuses unsigned ones), so a
-      // creator's public roster slug alone can no longer start a connection.
       var p = new URLSearchParams(location.search);
-      var exp = (p.get("exp")||"").trim(), sig = (p.get("sig")||"").trim();
-      if(!exp || !sig){ setCard("This link is out of date", "Connection links now come with a security code. Please ask your manager for a fresh link, or use the one in your Insight Media questionnaire."); return; }
-      var qs = "?slug=" + encodeURIComponent(slug) + "&exp=" + encodeURIComponent(exp) + "&sig=" + encodeURIComponent(sig) +
+      link.slug = (p.get("slug")||"").trim();
+      link.exp = (p.get("exp")||"").trim();
+      link.sig = (p.get("sig")||"").trim();
+      var platform = (p.get("platform")||"").trim().toLowerCase();
+      if(!link.slug){ setCard("Invalid link", "This connection link is missing its code. Please ask your manager for a new one."); return; }
+      // Links are signed per creator and expire (the token endpoint refuses unsigned ones), so a
+      // creator's public roster slug alone can't start a connection.
+      if(!link.exp || !link.sig){ setCard("This link is out of date", "Connection links now come with a security code. Please ask your manager for a fresh link, or use the one in your Insight Media questionnaire."); return; }
+      if (isInAppBrowser()) document.getElementById("inapp").hidden = false;
+      var qs = "?slug=" + encodeURIComponent(link.slug) + "&exp=" + encodeURIComponent(link.exp) + "&sig=" + encodeURIComponent(link.sig) +
                (platform ? "&platform=" + encodeURIComponent(platform) : "");
       fetch(TOKEN_ENDPOINT + qs)
         .then(function(r){ return r.json(); })
-        .then(function(cfg){
-          if(cfg && cfg.error === "link_expired"){ setCard("This link has expired", "For your security, connection links expire. Ask your manager for a new one, or tap Connect again in your Insight Media questionnaire."); return; }
-          if(cfg && cfg.error === "link_invalid"){ setCard("This link isn't valid", "Please use the exact link your manager sent you, or tap Connect in your Insight Media questionnaire."); return; }
-          if(!cfg || cfg.error || !cfg.token){ setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); return; }
+        .then(function(res){
+          if(res && res.error === "link_expired"){ setCard("This link has expired", "For your security, connection links expire. Ask your manager for a new one, or tap Connect again in your Insight Media questionnaire."); return; }
+          if(res && res.error === "link_invalid"){ setCard("This link isn't valid", "Please use the exact link your manager sent you, or tap Connect in your Insight Media questionnaire."); return; }
+          if(!res || res.error || !res.token){ setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); return; }
+          cfg = res;
+          (cfg.connected_platforms || []).forEach(function(k){ connected[k] = true; });
           var btn = document.getElementById("go");
-          if(btn){ btn.disabled = false; btn.textContent = "Connect now"; btn.onclick = function(){ launch(cfg); }; }
-          launch(cfg); // auto-open for a frictionless tap-through
+          if (cfg.workPlatformIds) {
+            // One button per platform, each with its own status and tips.
+            btn.hidden = true;
+            renderList();
+            // A link made for one platform (…&platform=tiktok) opens straight into it, as before.
+            if (platform && cfg.workPlatformIds[platform] && !connected[platform]) launch(platform);
+          } else {
+            // Older token endpoint (no per-platform ids yet): the original single button.
+            btn.disabled = false; btn.textContent = "Connect now"; btn.onclick = function(){ launch(platform || null); };
+            launch(platform || null);
+          }
         })
         .catch(function(e){ console.error(e); setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); });
     }
