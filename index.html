@@ -118,22 +118,24 @@
       // Lock the widget to the platform the creator tapped (no picker, no out-of-scope platforms).
       var wp = platformKey && cfg.workPlatformIds ? cfg.workPlatformIds[platformKey] : cfg.workPlatformId;
       if (wp) init.workPlatformId = wp;
+      // Phyllo checks each callback's parameter COUNT and throws if one is short, so every handler
+      // below must list all of its arguments (incl. the trailing userId) even when it ignores them.
       var c;
       try { c = window.PhylloConnect.initialize(init); }
       catch (e) { report("launchError", { reason: String(e && e.message || e).slice(0, 200), platform: current || "" }); note("Something went wrong opening the connection. Please refresh and try again."); return; }
-      c.on("accountConnected", function(accountId, workPlatformId){
+      c.on("accountConnected", function(accountId, workPlatformId, userId){
         var k = keyForWorkPlatform(workPlatformId) || current;
         report("accountConnected", { work_platform_id: workPlatformId, platform: k || "" });
         if (k) connected[k] = true;
         if (cfg.workPlatformIds) { renderList(); note(nameOf(k) + " is connected. Connect another account below, or close this page."); }
         else setCard("You're all set 🎉", "Your account is connected. You can close this page.");
       });
-      c.on("accountDisconnected", function(accountId, workPlatformId){ report("accountDisconnected", { work_platform_id: workPlatformId }); });
-      c.on("tokenExpired", function(){ report("tokenExpired", { platform: current || "" }); setCard("Link expired", "Please ask your manager for a fresh connection link."); });
-      c.on("exit", function(reason){
+      c.on("accountDisconnected", function(accountId, workPlatformId, userId){ report("accountDisconnected", { work_platform_id: workPlatformId }); });
+      c.on("tokenExpired", function(userId){ report("tokenExpired", { platform: current || "" }); setCard("Link expired", "Please ask your manager for a fresh connection link."); });
+      c.on("exit", function(reason, userId){
         report("exit", { reason: String(reason || ""), platform: current || "" });
       });
-      c.on("connectionFailure", function(reason, workPlatformId){
+      c.on("connectionFailure", function(reason, workPlatformId, userId){
         report("connectionFailure", { reason: String(reason || ""), work_platform_id: workPlatformId, platform: current || "" });
         var k = keyForWorkPlatform(workPlatformId) || current;
         note(k === "tiktok"
