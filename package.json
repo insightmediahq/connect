@@ -1,0 +1,8 @@
+{
+  "name": "connect-smoke",
+  "private": true,
+  "description": "CI smoke test for the Connect page (not part of the live site)",
+  "type": "module",
+  "scripts": { "test": "node tests/smoke.mjs" },
+  "devDependencies": { "playwright": "1.65.2" }
+}
