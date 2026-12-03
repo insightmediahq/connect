@@ -39,7 +39,7 @@
     <p class="muted">Powered by Phyllo · Insight Media</p>
   </div>
 
-  <script src="https://cdn.getphyllo.com/connect/v2/phyllo-connect.js"></script>
+  <script src="https://cdn.getphyllo.com/connect/v2/phyllo-connect.js" crossorigin="anonymous"></script>
   <script>
     // The token-minting endpoint (server-side; creds never reach this page). It also receives widget
     // events (POST) so a failed attempt is visible to Insight, not just to this browser's console.
@@ -80,6 +80,34 @@
       return /Instagram|FBAN|FBAV|TikTok|musical_ly|BytedanceWebview|Snapchat|; wv\)/i.test(navigator.userAgent || "");
     }
 
+    // Widget-failure visibility. Every "launchError" goes through launchError() so a loop can't
+    // flood the log (max 3 per page load).
+    var LAUNCH_NOTE = "That didn't open. We've let Insight Media know \u2014 please try again in a little while, or tell your manager.";
+    var launchErrorCount = 0, watchdog = null;
+
+    function launchError(reason, extra){
+      if (launchErrorCount >= 3) return;
+      launchErrorCount++;
+      var body = { reason: String(reason).slice(0, 200) };
+      for (var k in (extra || {})) body[k] = extra[k];
+      report("launchError", body);
+    }
+
+    // The Phyllo SDK injects an iframe from connect.getphyllo.com when the widget is open.
+    function widgetOpen(){
+      var f = document.getElementsByTagName("iframe");
+      for (var i = 0; i < f.length; i++) if ((f[i].src || "").indexOf("https://connect.getphyllo.com") === 0) return true;
+      return false;
+    }
+
+    function onPageError(msg){
+      if (/^ResizeObserver loop/.test(msg)) return; // harmless browser notice, not a failure
+      launchError("page_error: " + msg);
+      if (current && !widgetOpen()) note(LAUNCH_NOTE);
+    }
+    window.addEventListener("error", function(e){ onPageError(String((e && e.message) || "unknown")); });
+    window.addEventListener("unhandledrejection", function(e){ var r = e && e.reason; onPageError(String((r && r.message) || r || "unknown")); });
+
     function renderList(){
       var list = document.getElementById("list");
       list.innerHTML = "";
@@ -106,7 +134,7 @@
     }
 
     function launch(platformKey){
-      if(!window.PhylloConnect){ report("launchError", { reason: "sdk_not_loaded", platform: platformKey || "" }); setCard("Couldn't load", "Please refresh the page or contact your manager."); return; }
+      if(!window.PhylloConnect){ launchError("sdk_not_loaded", { platform: platformKey || "" }); setCard("Couldn't load", "Please refresh the page or contact your manager."); return; }
       current = platformKey || null;
       note("");
       var init = {
@@ -122,20 +150,28 @@
       // below must list all of its arguments (incl. the trailing userId) even when it ignores them.
       var c;
       try { c = window.PhylloConnect.initialize(init); }
-      catch (e) { report("launchError", { reason: String(e && e.message || e).slice(0, 200), platform: current || "" }); note("Something went wrong opening the connection. Please refresh and try again."); return; }
+      catch (e) { launchError(String(e && e.message || e), { platform: current || "" }); note("Something went wrong opening the connection. Please refresh and try again."); return; }
+      // Any widget event means the widget opened, so the "did it open?" watchdog below stands down.
+      var st = { seen: false };
+      function seen(){ st.seen = true; clearTimeout(watchdog); }
+      clearTimeout(watchdog);
+      try {
       c.on("accountConnected", function(accountId, workPlatformId, userId){
+        seen();
         var k = keyForWorkPlatform(workPlatformId) || current;
         report("accountConnected", { work_platform_id: workPlatformId, platform: k || "" });
         if (k) connected[k] = true;
         if (cfg.workPlatformIds) { renderList(); note(nameOf(k) + " is connected. Connect another account below, or close this page."); }
         else setCard("You're all set 🎉", "Your account is connected. You can close this page.");
       });
-      c.on("accountDisconnected", function(accountId, workPlatformId, userId){ report("accountDisconnected", { work_platform_id: workPlatformId }); });
-      c.on("tokenExpired", function(userId){ report("tokenExpired", { platform: current || "" }); setCard("Link expired", "Please ask your manager for a fresh connection link."); });
+      c.on("accountDisconnected", function(accountId, workPlatformId, userId){ seen(); report("accountDisconnected", { work_platform_id: workPlatformId }); });
+      c.on("tokenExpired", function(userId){ seen(); report("tokenExpired", { platform: current || "" }); setCard("Link expired", "Please ask your manager for a fresh connection link."); });
       c.on("exit", function(reason, userId){
+        seen();
         report("exit", { reason: String(reason || ""), platform: current || "" });
       });
       c.on("connectionFailure", function(reason, workPlatformId, userId){
+        seen();
         report("connectionFailure", { reason: String(reason || ""), work_platform_id: workPlatformId, platform: current || "" });
         var k = keyForWorkPlatform(workPlatformId) || current;
         note(k === "tiktok"
@@ -143,6 +179,20 @@
           : "That didn't connect. Tap Connect to try once more, or let your manager know.");
       });
       c.open();
+      } catch (e) {
+        // Phyllo throws here if the SDK rejects the setup (e.g. a callback with the wrong number of
+        // parameters). Without this the Connect button just silently does nothing.
+        clearTimeout(watchdog);
+        launchError(String(e && e.message || e), { platform: current || "" });
+        note(LAUNCH_NOTE);
+        return;
+      }
+      // open() returned, but if no widget shows up and no widget event arrives, tell the creator.
+      watchdog = setTimeout(function(){
+        if (st.seen || widgetOpen()) return;
+        launchError("widget_not_opened", { platform: current || "" });
+        note(LAUNCH_NOTE);
+      }, 8000);
     }
 
     function start(){
@@ -163,7 +213,7 @@
         .then(function(res){
           if(res && res.error === "link_expired"){ setCard("This link has expired", "For your security, connection links expire. Ask your manager for a new one, or tap Connect again in your Insight Media questionnaire."); return; }
           if(res && res.error === "link_invalid"){ setCard("This link isn't valid", "Please use the exact link your manager sent you, or tap Connect in your Insight Media questionnaire."); return; }
-          if(!res || res.error || !res.token){ setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); return; }
+          if(!res || res.error || !res.token){ launchError("token_fetch_failed: " + ((res && res.error) ? String(res.error) : "no_token")); setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); return; }
           cfg = res;
           (cfg.connected_platforms || []).forEach(function(k){ connected[k] = true; });
           var btn = document.getElementById("go");
@@ -179,7 +229,7 @@
             launch(platform || null);
           }
         })
-        .catch(function(e){ console.error(e); setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); });
+        .catch(function(e){ console.error(e); launchError("token_fetch_failed: " + String((e && e.message) || e)); setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); });
     }
 
     window.addEventListener("load", start);
