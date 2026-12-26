@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>TikTok insights · Insight Media</title>
+  <style>
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0e0f12;color:#f4f4f5;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}
+    main{max-width:440px;width:100%;padding:32px 20px;box-sizing:border-box}
+    h1{font-size:20px;margin:0 0 8px}
+    p{color:#a1a1aa;line-height:1.5}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>TikTok insights</h1>
+    <p id="message" role="status">Finishing your connection…</p>
+  </main>
+  <script>
+    (async function(){
+      var base = "https://sharjbykcpvcghoxxrhc.supabase.co/functions/v1/";
+      var messages = new Map([
+        ["connected", "TikTok insights connected. You can close this page."],
+        ["connected_limited", "Connected. Some numbers need extra TikTok permissions; your manager will follow up if they're needed."],
+        ["analytics_off", "Almost there: TikTok Analytics is off on this account. Turn it on (Profile → ☰ → Creator tools → Analytics → Turn on), wait a day, then tap your link again."],
+        ["already_linked", "This TikTok account is already connected for another creator. Tell your manager."],
+        ["identity_changed", "This creator is already connected with a different TikTok account. Tell your manager."],
+        ["retry", "That didn't finish. Please tap your link again, or tell your manager."]
+      ]);
+      var hasQuery = !!location.search;
+      var params = new URLSearchParams(location.search);
+      var status = hasQuery ? "retry" : history.state && history.state.status;
+      history.replaceState({ status: status }, "", location.pathname);
+
+      var code = params.get("code"), state = params.get("state");
+      if (params.has("error") || params.get("error_description")) {
+        var slug = params.get("slug"), exp = params.get("exp"), sig = params.get("sig");
+        // The registered redirect normally has only OAuth state, not the original signed link.
+        if (slug && exp && sig) {
+          fetch(base + "phyllo-connect", {
+            method: "POST", headers: { "Content-Type": "text/plain" }, keepalive: true,
+            body: JSON.stringify({ slug: slug, exp: exp, sig: sig, event: "launchError", platform: "tiktok-insights",
+              reason: ("tiktok_biz_denied:" + (params.get("error") || "unknown")).slice(0, 200) })
+          }).catch(function(){});
+        }
+      } else if (code && state) {
+        try {
+          var response = await fetch(base + "tiktok-biz-callback", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auth_code: code, state: state })
+          });
+          var data = await response.json();
+          if (response.ok) status = data.status;
+          if (response.status === 409 && (data.error === "already_linked" || data.error === "identity_changed")) status = data.error;
+        } catch (e) { /* show retry after a network or response error */ }
+      }
+
+      if (!messages.has(status)) status = "retry";
+      history.replaceState({ status: status }, "", location.pathname);
+      document.getElementById("message").textContent = messages.get(status);
+    })();
+  </script>
+</body>
+</html>
