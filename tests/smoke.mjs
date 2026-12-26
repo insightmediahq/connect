@@ -13,11 +13,14 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { testTikTokInsights } from "./tiktok-insights.mjs";
 import { chromium } from "playwright";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.resolve(process.argv[2] || path.join(here, "..", "index.html"));
 const html = fs.readFileSync(htmlPath);
+
+const callback = fs.readFileSync(path.join(path.dirname(htmlPath), "tiktok-callback", "index.html"));
 
 const ENDPOINT = "**/functions/v1/phyllo-connect*";
 const FAKE_CONFIG = {
@@ -33,9 +36,9 @@ const FAKE_CONFIG = {
 const CORS = { "access-control-allow-origin": "*" };
 const PLATFORMS = ["Instagram", "TikTok", "YouTube"];
 
-const server = http.createServer((req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(html); });
+const server = http.createServer((req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(req.url.split("?")[0] === "/connect/tiktok-callback/" ? callback : html); });
 await new Promise(r => server.listen(0, "127.0.0.1", r));
-const url = `http://127.0.0.1:${server.address().port}/?slug=test-creator&exp=9999999999&sig=x`;
+const url = `http://127.0.0.1:${server.address().port}/connect/?slug=test-creator&exp=9999999999&sig=x`;
 
 const browser = await chromium.launch();
 const failures = [];
@@ -64,13 +67,13 @@ for (let i = 0; i < PLATFORMS.length; i++) {
   });
   await page.goto(url);
   try {
-    await page.waitForSelector(".row .btn", { timeout: 15000 });
+    await page.waitForSelector("#list .row .btn", { timeout: 15000 });
   } catch (e) { failures.push(`${name}: Connect buttons never rendered`); await page.context().close(); continue; }
-  const buttons = await page.locator(".row .btn").count();
+  const buttons = await page.locator("#list .row .btn").count();
   if (buttons !== PLATFORMS.length) failures.push(`${name}: expected ${PLATFORMS.length} Connect buttons, found ${buttons}`);
 
   // Page errors before the tap (e.g. SDK failed to load) count too.
-  await page.locator(".row .btn").nth(i).click();
+  await page.locator("#list .row .btn").nth(i).click();
   await page.waitForTimeout(3000);
 
   const iframe = await page.evaluate(() => window.__phylloIframeSeen);
@@ -84,6 +87,7 @@ for (let i = 0; i < PLATFORMS.length; i++) {
   await page.context().close();
 }
 
+await testTikTokInsights(browser, url, FAKE_CONFIG, failures);
 await browser.close();
 server.close();
 
@@ -91,4 +95,4 @@ if (failures.length) {
   console.error("\nSMOKE TEST FAILED:\n - " + failures.join("\n - "));
   process.exit(1);
 }
-console.log("\nSmoke test passed: every Connect button reached the Phyllo widget without errors.");
+console.log("\nSmoke test passed: Phyllo widgets and TikTok insights flows passed.");

@@ -22,6 +22,8 @@
     .state.ok{color:#23C49C}
     .row .btn{margin-top:0;padding:10px 16px;font-size:15px;flex-shrink:0}
     .help{font-size:13px;color:#a1a1aa;line-height:1.45;margin:10px 0 0}
+    .insights{text-align:left}
+    .insights .btn{margin-top:12px;max-width:100%}
     .help b{color:#e4e4e7;font-weight:600}
     .note{font-size:14px;color:#e4e4e7;background:#18181b;border-radius:10px;padding:10px 12px;margin-top:16px;text-align:left;line-height:1.45}
     .note.warn{background:#2a2112;color:#fde68a}
@@ -36,6 +38,11 @@
     <div class="note" id="status" hidden></div>
     <div class="list" id="list" hidden></div>
     <button class="btn" id="go" disabled>Loading…</button>
+    <div class="row insights" id="insights" hidden>
+      <div class="name">TikTok insights</div>
+      <p class="help">Read-only: we see your video analytics (reach, watch time, where views come from). Nothing is posted or changed. First turn on Analytics in TikTok: Profile → ☰ → Creator tools → Analytics → Turn on.</p>
+      <button class="btn" id="insights-connect" type="button">Connect TikTok (insights)</button>
+    </div>
     <p class="muted">Powered by Phyllo · Insight Media</p>
   </div>
 
@@ -43,7 +50,8 @@
   <script>
     // The token-minting endpoint (server-side; creds never reach this page). It also receives widget
     // events (POST) so a failed attempt is visible to Insight, not just to this browser's console.
-    var TOKEN_ENDPOINT = "https://sharjbykcpvcghoxxrhc.supabase.co/functions/v1/phyllo-connect";
+    var FUNCTIONS_BASE = "https://sharjbykcpvcghoxxrhc.supabase.co/functions/v1/";
+    var TOKEN_ENDPOINT = FUNCTIONS_BASE + "phyllo-connect";
 
     var PLATFORMS = [
       { key: "instagram", name: "Instagram" },
@@ -195,6 +203,37 @@
       }, 8000);
     }
 
+    function expiredLink(){ setCard("This link has expired", "For your security, connection links expire. Ask your manager for a new one, or tap Connect again in your Insight Media questionnaire."); }
+
+    async function startInsights(){
+      var button = document.getElementById("insights-connect");
+      button.disabled = true;
+      note("");
+      var reason = "network_error";
+      try {
+        var response = await fetch(FUNCTIONS_BASE + "tiktok-biz-start", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(link)
+        });
+        reason = response.status;
+        var data = await response.json().catch(function(){ return null; });
+        if (response.status === 403 || (data && data.error === "link_invalid")) {
+          launchError("tiktok_biz_start_failed:" + reason, { platform: "tiktok-insights" });
+          expiredLink();
+          return;
+        }
+        if (response.ok && data && typeof data.authorize_url === "string") {
+          reason = "invalid_authorize_url";
+          var url = new URL(data.authorize_url);
+          if (url.origin === "https://www.tiktok.com" && url.pathname === "/v2/auth/authorize") {
+            location.assign(url.href);
+            return;
+          }
+        }
+      } catch (e) { /* show the same retry note for transport and redirect failures */ }
+      launchError("tiktok_biz_start_failed:" + reason, { platform: "tiktok-insights" });
+      if (button.isConnected) { button.disabled = false; note(LAUNCH_NOTE); }
+    }
+
     function start(){
       var p = new URLSearchParams(location.search);
       link.slug = (p.get("slug")||"").trim();
@@ -211,9 +250,11 @@
       fetch(TOKEN_ENDPOINT + qs)
         .then(function(r){ return r.json(); })
         .then(function(res){
-          if(res && res.error === "link_expired"){ setCard("This link has expired", "For your security, connection links expire. Ask your manager for a new one, or tap Connect again in your Insight Media questionnaire."); return; }
+          if(res && res.error === "link_expired"){ expiredLink(); return; }
           if(res && res.error === "link_invalid"){ setCard("This link isn't valid", "Please use the exact link your manager sent you, or tap Connect in your Insight Media questionnaire."); return; }
           if(!res || res.error || !res.token){ launchError("token_fetch_failed: " + ((res && res.error) ? String(res.error) : "no_token")); setCard("Something went wrong", "We couldn't start the connection. Please try again shortly."); return; }
+          document.getElementById("insights").hidden = false;
+          document.getElementById("insights-connect").onclick = startInsights;
           cfg = res;
           (cfg.connected_platforms || []).forEach(function(k){ connected[k] = true; });
           var btn = document.getElementById("go");
